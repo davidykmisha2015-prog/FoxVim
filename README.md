@@ -11,18 +11,24 @@ A minimal, fast modal text editor inspired by Vim — written in **Rust**.
 
 ## Installation
 
-### Arch Linux (AUR)
+### Cargo (crates.io — Linux / macOS / Windows)
 
 ```bash
-yay -S foxvim
-# or
-paru -S foxvim
+cargo install foxvim
+```
+
+### Arch Linux (from PKGBUILD)
+
+```bash
+git clone https://github.com/davidykmisha2015-prog/FoxVim.git
+cd FoxVim
+makepkg -si
 ```
 
 ### Building from Source
 
 ```bash
-git clone https://github.com/<your-username>/FoxVim.git
+git clone https://github.com/davidykmisha2015-prog/FoxVim.git
 cd FoxVim
 cargo build --release
 mkdir -p ~/.local/bin

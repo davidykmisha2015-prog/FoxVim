@@ -1,5 +1,9 @@
 /target
-Cargo.lock
+/pkg
+/*.pkg.tar.zst
+/*.tar.gz
+/src/FoxVim-*
+/src/*.tar.gz
 *.swp
 *.swo
 *~
