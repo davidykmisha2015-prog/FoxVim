@@ -1,9 +1,6 @@
 mod buffer;
 mod config;
 mod editor;
-mod mode;
-mod motion;
-mod register;
 mod theme;
 mod ui;
 

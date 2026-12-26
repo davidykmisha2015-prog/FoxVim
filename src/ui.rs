@@ -7,8 +7,7 @@ use crossterm::style::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::editor::Editor;
-use crate::mode::{Mode, Position, SearchDirection, VisualKind};
+use crate::editor::{Editor, Mode, TAB_STOP};
 
 pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
     let total_cols = ed.viewport_cols;
@@ -18,28 +17,18 @@ pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
 
     queue!(out, Hide)?;
 
-    // 1. Render either the ASCII FoxVim welcome screen or the text buffer
     if ed.show_welcome {
         render_welcome_screen(ed, out, text_rows, total_cols)?;
     } else {
         render_text_viewport(ed, out, text_rows, total_cols, gutter_w, text_cols)?;
     }
 
-    // 2. Render status bar (row = text_rows)
     render_status_bar(ed, out, text_rows as u16, total_cols)?;
-
-    // 3. Render command / message line (row = text_rows + 1)
     render_command_line(ed, out, (text_rows + 1) as u16, total_cols)?;
 
-    // 4. Position cursor and set cursor shape (keep hidden on welcome screen in Normal mode)
-    let show_cursor = !ed.show_welcome || matches!(ed.mode, Mode::Command { .. } | Mode::Search { .. });
+    let show_cursor = !ed.show_welcome || matches!(ed.mode, Mode::Command(_) | Mode::Search(_));
     let (cursor_x, cursor_y, cursor_style) = match &ed.mode {
-        Mode::Command { input } => {
-            let x = (1 + input.chars().map(|c| c.width().unwrap_or(1)).sum::<usize>())
-                .min(total_cols.saturating_sub(1));
-            (x, text_rows + 1, SetCursorStyle::SteadyBar)
-        }
-        Mode::Search { input, .. } => {
+        Mode::Command(input) | Mode::Search(input) => {
             let x = (1 + input.chars().map(|c| c.width().unwrap_or(1)).sum::<usize>())
                 .min(total_cols.saturating_sub(1));
             (x, text_rows + 1, SetCursorStyle::SteadyBar)
@@ -50,18 +39,7 @@ pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
             let y = ed.cursor.row.saturating_sub(ed.scroll_row);
             (x, y, SetCursorStyle::SteadyBar)
         }
-        Mode::Normal {
-            operator: Some(_), ..
-        }
-        | Mode::Normal {
-            pending: Some(_), ..
-        } => {
-            let vcol = ed.visual_col_of(ed.cursor.row, ed.cursor.col);
-            let x = gutter_w + vcol.saturating_sub(ed.scroll_col);
-            let y = ed.cursor.row.saturating_sub(ed.scroll_row);
-            (x, y, SetCursorStyle::SteadyUnderScore)
-        }
-        _ => {
+        Mode::Normal => {
             let vcol = ed.visual_col_of(ed.cursor.row, ed.cursor.col);
             let x = gutter_w + vcol.saturating_sub(ed.scroll_col);
             let y = ed.cursor.row.saturating_sub(ed.scroll_row);
@@ -116,16 +94,13 @@ fn render_welcome_screen(
     ];
 
     const SHORTCUTS: &[(&str, &str)] = &[
-        ("i          ", "Start editing (Insert)"),
-        ("ca         ", "Choose All (whole file)"),
-        (":e <file>  ", "Open or create a file"),
-        (":theme next", "Cycle colorschemes"),
-        (":theme list", "List all themes"),
-        (":help      ", "Quick reference"),
-        (":q         ", "Quit FoxVim"),
+        ("i          ", "Insert mode"),
+        ("/<text>    ", "Search in file (n = next)"),
+        (":theme list", "List & switch themes"),
+        (":wq        ", "Save and quit"),
+        (":q / :q!   ", "Quit / force quit"),
     ];
 
-    // Fill entire viewport with theme background first
     for r in 0..text_rows {
         queue!(
             out,
@@ -141,24 +116,17 @@ fn render_welcome_screen(
         .max()
         .unwrap_or(33);
     let fox_h = FOX_ART.len();
-
+    let title_w: usize = TITLE_ART.iter().map(|l| l.len()).max().unwrap_or(40);
     let version_line = format!("v{}  •  {}", env!("CARGO_PKG_VERSION"), theme.name);
-    let tagline = "Modern modal editor in Rust";
-    let title_w: usize = TITLE_ART
-        .iter()
-        .map(|l| l.chars().map(|c| c.width().unwrap_or(1)).sum::<usize>())
-        .max()
-        .unwrap_or(40);
-    let right_w: usize = SHORTCUTS
+    let right_w = SHORTCUTS
         .iter()
         .map(|(k, d)| k.len() + 2 + d.len())
-        .chain([version_line.chars().count(), tagline.len(), title_w])
+        .chain([version_line.chars().count(), title_w])
         .max()
         .unwrap_or(40);
     let gap = 4usize;
 
     if total_cols >= fox_w + gap + right_w + 2 {
-        // Side-by-side layout: Braille Fox on the left, FoxVim title + shortcuts on the right
         let total_w = fox_w + gap + right_w;
         let start_x = total_cols.saturating_sub(total_w) / 2;
         let fox_y = text_rows.saturating_sub(fox_h) / 2;
@@ -180,8 +148,7 @@ fn render_welcome_screen(
         }
 
         let right_x = start_x + fox_w + gap;
-        // Right panel height: 3 (title) + 1 + 2 (version+tagline) + 1 + 7 (shortcuts) = 14
-        let right_h = TITLE_ART.len() + 1 + 2 + 1 + SHORTCUTS.len();
+        let right_h = TITLE_ART.len() + 1 + 1 + 1 + SHORTCUTS.len();
         let mut ry = text_rows.saturating_sub(right_h) / 2;
 
         for line in TITLE_ART {
@@ -205,21 +172,8 @@ fn render_welcome_screen(
                 out,
                 MoveTo(right_x as u16, ry as u16),
                 SetBackgroundColor(theme.bg),
-                SetForegroundColor(theme.fg),
-                SetAttribute(Attribute::Bold),
-                crossterm::style::Print(&version_line),
-                SetAttribute(Attribute::Reset),
-            )?;
-        }
-        ry += 1;
-
-        if ry < text_rows {
-            queue!(
-                out,
-                MoveTo(right_x as u16, ry as u16),
-                SetBackgroundColor(theme.bg),
                 SetForegroundColor(theme.cmd_info_fg),
-                crossterm::style::Print(tagline),
+                crossterm::style::Print(&version_line),
             )?;
         }
         ry += 2;
@@ -244,84 +198,41 @@ fn render_welcome_screen(
             ry += 1;
         }
     } else {
-        // Stacked vertical fallback for narrow terminals
-        let content_h = fox_h + 1 + TITLE_ART.len() + 1 + 1 + 1 + SHORTCUTS.len();
+        let content_h = fox_h + 1 + TITLE_ART.len() + 1 + 1 + SHORTCUTS.len();
         let mut y = text_rows.saturating_sub(content_h) / 2;
 
-        let draw_centered = |out: &mut BufWriter<io::Stdout>,
-                             row: usize,
-                             text: &str,
-                             fg: crossterm::style::Color,
-                             bold: bool|
-         -> io::Result<()> {
-            if row >= text_rows {
-                return Ok(());
+        for line in FOX_ART {
+            if y >= text_rows {
+                break;
             }
-            let w: usize = text.chars().map(|c| c.width().unwrap_or(1)).sum();
+            let w: usize = line.chars().map(|c| c.width().unwrap_or(1)).sum();
             let x = total_cols.saturating_sub(w) / 2;
-            let clipped: String = text.chars().take(total_cols).collect();
             queue!(
                 out,
-                MoveTo(x as u16, row as u16),
+                MoveTo(x as u16, y as u16),
                 SetBackgroundColor(theme.bg),
-                SetForegroundColor(fg)
+                SetForegroundColor(theme.mode_normal),
+                SetAttribute(Attribute::Bold),
+                crossterm::style::Print(line.chars().take(total_cols).collect::<String>()),
+                SetAttribute(Attribute::Reset),
             )?;
-            if bold {
-                queue!(out, SetAttribute(Attribute::Bold))?;
-            }
-            queue!(out, crossterm::style::Print(clipped))?;
-            if bold {
-                queue!(out, SetAttribute(Attribute::Reset))?;
-            }
-            Ok(())
-        };
-
-        for line in FOX_ART {
-            draw_centered(out, y, line, theme.mode_normal, true)?;
             y += 1;
         }
         y += 1;
 
         for line in TITLE_ART {
-            draw_centered(out, y, line, theme.cmd_accent_fg, true)?;
-            y += 1;
-        }
-        y += 1;
-
-        draw_centered(out, y, &version_line, theme.cmd_info_fg, false)?;
-        y += 2;
-
-        let block_w = SHORTCUTS
-            .iter()
-            .map(|(k, d)| k.len() + 2 + d.len())
-            .max()
-            .unwrap_or(36);
-        let block_x = total_cols.saturating_sub(block_w) / 2;
-
-        for (key_hint, desc) in SHORTCUTS {
             if y >= text_rows {
                 break;
             }
-            let max_len = total_cols.saturating_sub(block_x);
-            if max_len == 0 {
-                break;
-            }
+            let x = total_cols.saturating_sub(line.len()) / 2;
             queue!(
                 out,
-                MoveTo(block_x as u16, y as u16),
+                MoveTo(x as u16, y as u16),
                 SetBackgroundColor(theme.bg),
-                SetForegroundColor(theme.gutter_current_fg),
+                SetForegroundColor(theme.cmd_accent_fg),
                 SetAttribute(Attribute::Bold),
-                crossterm::style::Print(*key_hint),
+                crossterm::style::Print(line.chars().take(total_cols).collect::<String>()),
                 SetAttribute(Attribute::Reset),
-                SetBackgroundColor(theme.bg),
-                SetForegroundColor(theme.fg),
-                crossterm::style::Print("  "),
-                crossterm::style::Print(
-                    desc.chars()
-                        .take(max_len.saturating_sub(key_hint.len() + 2))
-                        .collect::<String>()
-                ),
             )?;
             y += 1;
         }
@@ -340,14 +251,8 @@ fn render_text_viewport(
 ) -> io::Result<()> {
     let theme = &ed.config.theme;
     let line_count = ed.buffer.line_count();
-    let visual = ed.visual_selection_bounds();
-    let search_query = if ed.highlight_search {
-        ed.last_search.as_ref().map(|(q, _)| q.as_str())
-    } else {
-        None
-    };
+    let search_query = ed.search_query.as_deref();
 
-    // Render text viewport rows with full theme background fill
     for screen_row in 0..text_rows {
         queue!(out, MoveTo(0, screen_row as u16))?;
         let doc_row = ed.scroll_row + screen_row;
@@ -366,33 +271,21 @@ fn render_text_viewport(
         }
 
         // Line number gutter
-        if gutter_w > 0 {
-            let num_width = gutter_w - 2;
-            let is_current = doc_row == ed.cursor.row;
-            let num = if ed.config.relative_number && !is_current {
-                doc_row.abs_diff(ed.cursor.row)
-            } else {
-                doc_row + 1
-            };
+        let num_width = gutter_w - 2;
+        let fg = if doc_row == ed.cursor.row {
+            theme.gutter_current_fg
+        } else {
+            theme.gutter_fg
+        };
+        queue!(
+            out,
+            SetBackgroundColor(theme.gutter_bg),
+            SetForegroundColor(fg),
+            crossterm::style::Print(format!(" {:>width$} ", doc_row + 1, width = num_width)),
+        )?;
 
-            let fg = if is_current {
-                theme.gutter_current_fg
-            } else {
-                theme.gutter_fg
-            };
-            queue!(
-                out,
-                SetBackgroundColor(theme.gutter_bg),
-                SetForegroundColor(fg),
-                crossterm::style::Print(format!(" {:>width$} ", num, width = num_width)),
-            )?;
-        }
-
-        // Compute search matches on this row if search highlighting is active
         let search_matches = match search_query {
-            Some(q) => ed
-                .buffer
-                .find_matches_in_line(doc_row, q, ed.config.ignore_case),
+            Some(q) => ed.buffer.find_matches_in_line(doc_row, q),
             None => Vec::new(),
         };
 
@@ -400,11 +293,6 @@ fn render_text_viewport(
         let mut vcol = 0usize;
         let scroll_col = ed.scroll_col;
         let max_vcol = scroll_col + text_cols;
-
-        let line_selected_entirely = matches!(
-            visual,
-            Some((VisualKind::Line, start, end)) if doc_row >= start.row && doc_row <= end.row
-        );
 
         queue!(
             out,
@@ -415,8 +303,7 @@ fn render_text_viewport(
         let mut printed_cols = 0usize;
         for (char_idx, ch) in line.chars().enumerate() {
             let (rendered, width) = if ch == '\t' {
-                let ts = ed.config.tab_stop.max(1);
-                let w = ts - (vcol % ts);
+                let w = TAB_STOP - (vcol % TAB_STOP);
                 (" ".repeat(w), w)
             } else {
                 let w = ch.width().unwrap_or(1);
@@ -432,19 +319,11 @@ fn render_text_viewport(
                 break;
             }
 
-            let is_selected = line_selected_entirely
-                || is_char_in_visual(visual, Position::new(doc_row, char_idx));
             let is_search_hit = search_matches
                 .iter()
                 .any(|&(s, len)| char_idx >= s && char_idx < s + len);
 
-            if is_selected {
-                queue!(
-                    out,
-                    SetBackgroundColor(theme.selection_bg),
-                    SetForegroundColor(theme.selection_fg)
-                )?;
-            } else if is_search_hit {
+            if is_search_hit {
                 queue!(
                     out,
                     SetBackgroundColor(theme.search_bg),
@@ -457,7 +336,7 @@ fn render_text_viewport(
                 printed_cols += width;
             }
 
-            if is_selected || is_search_hit {
+            if is_search_hit {
                 queue!(
                     out,
                     SetBackgroundColor(theme.bg),
@@ -468,40 +347,17 @@ fn render_text_viewport(
             vcol = next_vcol;
         }
 
-        // Fill remainder of row cleanly with either Visual Line selection or theme.bg
         if printed_cols < text_cols {
-            let remaining = text_cols - printed_cols;
-            if line_selected_entirely {
-                queue!(
-                    out,
-                    SetBackgroundColor(theme.selection_bg),
-                    crossterm::style::Print(" "),
-                    SetBackgroundColor(theme.bg),
-                    crossterm::style::Print(" ".repeat(remaining - 1)),
-                )?;
-            } else {
-                queue!(
-                    out,
-                    SetBackgroundColor(theme.bg),
-                    crossterm::style::Print(" ".repeat(remaining)),
-                )?;
-            }
+            queue!(
+                out,
+                SetBackgroundColor(theme.bg),
+                crossterm::style::Print(" ".repeat(text_cols - printed_cols)),
+            )?;
         }
         queue!(out, ResetColor)?;
     }
 
     Ok(())
-}
-
-fn is_char_in_visual(
-    visual: Option<(VisualKind, Position, Position)>,
-    pos: Position,
-) -> bool {
-    match visual {
-        Some((VisualKind::Char, start, end)) => pos >= start && pos <= end,
-        Some((VisualKind::Line, start, end)) => pos.row >= start.row && pos.row <= end.row,
-        None => false,
-    }
 }
 
 fn render_status_bar(
@@ -514,34 +370,20 @@ fn render_status_bar(
     queue!(out, MoveTo(0, row))?;
 
     let mode_bg = match ed.mode {
-        Mode::Normal { .. } => theme.mode_normal,
+        Mode::Normal => theme.mode_normal,
         Mode::Insert => theme.mode_insert,
-        Mode::Visual { .. } => theme.mode_visual,
-        Mode::Command { .. } => theme.mode_command,
-        Mode::Search { .. } => theme.mode_search,
+        Mode::Command(_) => theme.mode_command,
+        Mode::Search(_) => theme.mode_search,
     };
 
     let mode_pill = format!(" {} ", ed.mode.label());
     let dirty_flag = if ed.buffer.is_dirty() { " [+]" } else { "" };
     let file_info = format!(" {}{}", ed.buffer.display_name(), dirty_flag);
-
-    let line_count = ed.buffer.line_count();
-    let pct = if line_count <= 1 {
-        "All".to_string()
-    } else if ed.cursor.row == 0 {
-        "Top".to_string()
-    } else if ed.cursor.row + 1 >= line_count {
-        "Bot".to_string()
-    } else {
-        format!("{}%", (ed.cursor.row * 100) / (line_count - 1))
-    };
-
     let right_info = format!(
-        " {} │ {}:{}  {} ",
+        " {} │ {}:{} ",
         theme.name,
         ed.cursor.row + 1,
-        ed.cursor.col + 1,
-        pct
+        ed.cursor.col + 1
     );
 
     let mode_w: usize = mode_pill.chars().map(|c| c.width().unwrap_or(1)).sum();
@@ -598,7 +440,7 @@ fn render_command_line(
     )?;
 
     match &ed.mode {
-        Mode::Command { input } => {
+        Mode::Command(input) => {
             let body: String = input.chars().take(total_cols.saturating_sub(1)).collect();
             queue!(
                 out,
@@ -613,18 +455,14 @@ fn render_command_line(
                 ResetColor
             )?;
         }
-        Mode::Search { direction, input } => {
-            let prefix = match direction {
-                SearchDirection::Forward => "/",
-                SearchDirection::Backward => "?",
-            };
+        Mode::Search(input) => {
             let body: String = input.chars().take(total_cols.saturating_sub(1)).collect();
             queue!(
                 out,
                 SetBackgroundColor(theme.cmd_bg),
                 SetForegroundColor(theme.cmd_search_fg),
                 SetAttribute(Attribute::Bold),
-                crossterm::style::Print(prefix),
+                crossterm::style::Print("/"),
                 SetAttribute(Attribute::Reset),
                 SetBackgroundColor(theme.cmd_bg),
                 SetForegroundColor(theme.cmd_fg),
@@ -633,12 +471,8 @@ fn render_command_line(
             )?;
         }
         _ => {
-            let pending = ed.mode.pending_display();
-            let pending_reserve = if pending.is_empty() { 0 } else { pending.len() + 2 };
-            let msg_max = total_cols.saturating_sub(pending_reserve);
-
             if let Some(msg) = &ed.status_message {
-                let text: String = msg.text.chars().take(msg_max).collect();
+                let text: String = msg.text.chars().take(total_cols).collect();
                 if msg.is_error {
                     queue!(
                         out,
@@ -658,20 +492,6 @@ fn render_command_line(
                         ResetColor
                     )?;
                 }
-            }
-
-            if !pending.is_empty() && total_cols > pending.len() {
-                let x = (total_cols - pending.len() - 1) as u16;
-                queue!(
-                    out,
-                    MoveTo(x, row),
-                    SetBackgroundColor(theme.cmd_bg),
-                    SetForegroundColor(theme.cmd_accent_fg),
-                    SetAttribute(Attribute::Bold),
-                    crossterm::style::Print(&pending),
-                    SetAttribute(Attribute::Reset),
-                    ResetColor
-                )?;
             }
         }
     }
