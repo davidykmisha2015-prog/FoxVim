@@ -1,0 +1,16 @@
+[package]
+name = "foxvim"
+version = "0.1.0"
+edition = "2021"
+description = "FoxVim — a modern modal text editor inspired by Vim, written in Rust"
+
+[dependencies]
+crossterm = "0.28"
+ropey = "1.6"
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
