@@ -37,6 +37,11 @@ mkdir -p ~/.local/bin
 cp target/release/foxvim ~/.local/bin/foxvim
 ```
 
+### Binary
+If you can't build from source/makepkg or cargo.Use binary
+BINARY IN RELEASE
+[Latest Release](https://github.com/davidykmisha2015-prog/FoxVim/releases/latest)
+
 ## Usage
 
 ```bash
