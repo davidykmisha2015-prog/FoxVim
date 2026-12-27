@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "foxvim"
-version = "0.1.0"
+version = "0.1.5"
 dependencies = [
  "crossterm",
  "ropey",

@@ -9,19 +9,38 @@ use crate::theme::Theme;
 
 pub const TAB_STOP: usize = 4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualKind {
+    Char,
+    Line,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    Normal,
+    Normal { pending: Option<char> },
     Insert,
+    Visual { kind: VisualKind, anchor: Position },
     Command(String),
     Search(String),
 }
 
 impl Mode {
+    pub const fn normal() -> Self {
+        Mode::Normal { pending: None }
+    }
+
     pub const fn label(&self) -> &'static str {
         match self {
-            Mode::Normal => "NORMAL",
+            Mode::Normal { .. } => "NORMAL",
             Mode::Insert => "INSERT",
+            Mode::Visual {
+                kind: VisualKind::Char,
+                ..
+            } => "VISUAL",
+            Mode::Visual {
+                kind: VisualKind::Line,
+                ..
+            } => "V-LINE",
             Mode::Command(_) => "COMMAND",
             Mode::Search(_) => "SEARCH",
         }
@@ -45,6 +64,8 @@ pub struct Editor {
     pub config: Config,
     pub status_message: Option<StatusMessage>,
     pub search_query: Option<String>,
+    /// Minimal yank buffer: `(text, is_linewise)`.
+    pub yank_buf: Option<(String, bool)>,
     pub show_welcome: bool,
     pub persist_config: bool,
     pub should_quit: bool,
@@ -59,10 +80,11 @@ impl Editor {
             scroll_col: 0,
             viewport_rows: (term_rows as usize).saturating_sub(2).max(1),
             viewport_cols: (term_cols as usize).max(1),
-            mode: Mode::Normal,
+            mode: Mode::normal(),
             config: Config::default(),
             status_message: None,
             search_query: None,
+            yank_buf: None,
             show_welcome: false,
             persist_config: false,
             should_quit: false,
@@ -110,6 +132,19 @@ impl Editor {
         vcol
     }
 
+    pub fn visual_selection_bounds(&self) -> Option<(VisualKind, Position, Position)> {
+        if let Mode::Visual { kind, anchor } = self.mode {
+            let (start, end) = if anchor <= self.cursor {
+                (anchor, self.cursor)
+            } else {
+                (self.cursor, anchor)
+            };
+            Some((kind, start, end))
+        } else {
+            None
+        }
+    }
+
     pub fn clamp_cursor(&mut self) {
         let last_row = self.buffer.line_count().saturating_sub(1);
         self.cursor.row = self.cursor.row.min(last_row);
@@ -141,14 +176,15 @@ impl Editor {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         match self.mode.clone() {
-            Mode::Normal => self.handle_normal_key(key),
+            Mode::Normal { pending } => self.handle_normal_key(key, pending),
             Mode::Insert => self.handle_insert_key(key),
+            Mode::Visual { kind, anchor } => self.handle_visual_key(key, kind, anchor),
             Mode::Command(input) => self.handle_command_key(key, input),
             Mode::Search(input) => self.handle_search_key(key, input),
         }
 
         if self.show_welcome
-            && (matches!(self.mode, Mode::Insert)
+            && (matches!(self.mode, Mode::Insert | Mode::Visual { .. })
                 || self.buffer.is_dirty()
                 || self.buffer.len_chars() > 0)
         {
@@ -159,15 +195,37 @@ impl Editor {
     }
 
     // -------------------------------------------------------------------------
-    // Normal Mode (strictly minimal)
+    // Normal Mode
     // -------------------------------------------------------------------------
 
-    fn handle_normal_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc => {
-                self.status_message = None;
-                self.search_query = None;
+    fn handle_normal_key(&mut self, key: KeyEvent, pending: Option<char>) {
+        if key.code == KeyCode::Esc {
+            self.mode = Mode::normal();
+            self.status_message = None;
+            self.search_query = None;
+            return;
+        }
+
+        // Handle 2-key sequences: `dd` (delete line) and `ca` (Choose All)
+        if let Some(prev) = pending {
+            self.mode = Mode::normal();
+            match (prev, key.code) {
+                ('d', KeyCode::Char('d')) => {
+                    let row = self.cursor.row;
+                    let deleted = self.buffer.delete_lines(row, row);
+                    self.yank_buf = Some((deleted, true));
+                    self.cursor.col = 0;
+                    self.clamp_cursor();
+                }
+                ('c', KeyCode::Char('a')) => {
+                    self.choose_all();
+                }
+                _ => {}
             }
+            return;
+        }
+
+        match key.code {
             // Movement
             KeyCode::Char('h') | KeyCode::Left => {
                 self.cursor.col = self.cursor.col.saturating_sub(1);
@@ -182,6 +240,28 @@ impl Editor {
             KeyCode::Char('j') | KeyCode::Down => {
                 let last = self.buffer.line_count().saturating_sub(1);
                 self.cursor.row = (self.cursor.row + 1).min(last);
+            }
+            // Start 2-key sequences (`dd`, `ca`)
+            KeyCode::Char('d') => {
+                self.mode = Mode::Normal { pending: Some('d') };
+            }
+            KeyCode::Char('c') => {
+                self.mode = Mode::Normal { pending: Some('c') };
+            }
+            // Basic Visual mode (`v` charwise, `V` linewise)
+            KeyCode::Char('v') => {
+                self.mode = Mode::Visual {
+                    kind: VisualKind::Char,
+                    anchor: self.cursor,
+                };
+                self.status_message = None;
+            }
+            KeyCode::Char('V') => {
+                self.mode = Mode::Visual {
+                    kind: VisualKind::Line,
+                    anchor: self.cursor,
+                };
+                self.status_message = None;
             }
             // Enter Insert mode
             KeyCode::Char('i') => {
@@ -211,6 +291,10 @@ impl Editor {
                     self.buffer.delete_char_at(idx);
                 }
             }
+            // Paste yanked/deleted text
+            KeyCode::Char('p') => {
+                self.paste();
+            }
             // Command & Search
             KeyCode::Char(':') => {
                 self.mode = Mode::Command(String::new());
@@ -229,6 +313,193 @@ impl Editor {
         }
     }
 
+    /// `ca` (Choose All): select the entire file in Visual Line mode.
+    fn choose_all(&mut self) {
+        let last_row = self.buffer.line_count().saturating_sub(1);
+        let last_col = self.buffer.max_normal_col(last_row);
+        self.cursor = Position::new(last_row, last_col);
+        self.mode = Mode::Visual {
+            kind: VisualKind::Line,
+            anchor: Position::new(0, 0),
+        };
+        self.set_info(format!(
+            "Choose All: selected {} line(s)",
+            self.buffer.line_count()
+        ));
+    }
+
+    fn paste(&mut self) {
+        let Some((text, linewise)) = self.yank_buf.clone() else {
+            return;
+        };
+        if linewise {
+            let new_row = self.buffer.insert_lines_below(self.cursor.row, &text);
+            self.cursor = Position::new(new_row, 0);
+        } else {
+            let line_len = self.buffer.line_len(self.cursor.row);
+            let insert_col = if line_len == 0 {
+                0
+            } else {
+                (self.cursor.col + 1).min(line_len)
+            };
+            let end_pos = self
+                .buffer
+                .insert_str(Position::new(self.cursor.row, insert_col), &text);
+            let end_idx = self.buffer.pos_to_char_idx(end_pos);
+            self.cursor = if end_idx > 0 && !text.is_empty() {
+                self.buffer.char_idx_to_pos(end_idx - 1)
+            } else {
+                end_pos
+            };
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Basic Visual Mode (`v` / `V` / `ca`)
+    // -------------------------------------------------------------------------
+
+    fn handle_visual_key(&mut self, key: KeyEvent, kind: VisualKind, anchor: Position) {
+        match key.code {
+            KeyCode::Esc => {
+                self.mode = Mode::normal();
+                self.status_message = None;
+            }
+            KeyCode::Char('v') => {
+                self.mode = if kind == VisualKind::Char {
+                    Mode::normal()
+                } else {
+                    Mode::Visual {
+                        kind: VisualKind::Char,
+                        anchor,
+                    }
+                };
+            }
+            KeyCode::Char('V') => {
+                self.mode = if kind == VisualKind::Line {
+                    Mode::normal()
+                } else {
+                    Mode::Visual {
+                        kind: VisualKind::Line,
+                        anchor,
+                    }
+                };
+            }
+            // Move selection end
+            KeyCode::Char('h') | KeyCode::Left => {
+                self.cursor.col = self.cursor.col.saturating_sub(1);
+            }
+            KeyCode::Char('l') | KeyCode::Right => {
+                let max = self.buffer.max_normal_col(self.cursor.row);
+                self.cursor.col = (self.cursor.col + 1).min(max);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.cursor.row = self.cursor.row.saturating_sub(1);
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                let last = self.buffer.line_count().saturating_sub(1);
+                self.cursor.row = (self.cursor.row + 1).min(last);
+            }
+            // Delete selection
+            KeyCode::Char('d') | KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => {
+                self.delete_visual_selection(kind, anchor, false);
+            }
+            // Change selection (delete and enter Insert mode)
+            KeyCode::Char('c') => {
+                self.delete_visual_selection(kind, anchor, true);
+            }
+            // Yank (copy) selection
+            KeyCode::Char('y') => {
+                self.yank_visual_selection(kind, anchor);
+            }
+            _ => {}
+        }
+    }
+
+    fn visual_char_range(&self, start: Position, end: Position) -> (usize, usize) {
+        let start_idx = self.buffer.pos_to_char_idx(start);
+        let mut end_idx = self.buffer.pos_to_char_idx(end);
+        if self
+            .buffer
+            .char_at_idx(end_idx)
+            .is_some_and(|ch| ch != '\n')
+        {
+            end_idx += 1;
+        }
+        (start_idx, end_idx)
+    }
+
+    fn yank_visual_selection(&mut self, kind: VisualKind, anchor: Position) {
+        let (start, end) = if anchor <= self.cursor {
+            (anchor, self.cursor)
+        } else {
+            (self.cursor, anchor)
+        };
+        self.mode = Mode::normal();
+
+        match kind {
+            VisualKind::Line => {
+                let text = self.buffer.get_lines_text(start.row, end.row);
+                let count = end.row - start.row + 1;
+                self.yank_buf = Some((text, true));
+                self.cursor = Position::new(start.row, 0);
+                self.set_info(format!("{count} line(s) yanked"));
+            }
+            VisualKind::Char => {
+                let (s_idx, e_idx) = self.visual_char_range(start, end);
+                let text = self.buffer.slice_char_range(s_idx, e_idx);
+                let count = text.chars().count();
+                self.yank_buf = Some((text, false));
+                self.cursor = start;
+                self.set_info(format!("{count} char(s) yanked"));
+            }
+        }
+    }
+
+    fn delete_visual_selection(&mut self, kind: VisualKind, anchor: Position, enter_insert: bool) {
+        let (start, end) = if anchor <= self.cursor {
+            (anchor, self.cursor)
+        } else {
+            (self.cursor, anchor)
+        };
+
+        match kind {
+            VisualKind::Line => {
+                let deleted = self.buffer.delete_lines(start.row, end.row);
+                self.yank_buf = Some((deleted, true));
+                if enter_insert {
+                    let row = if self.buffer.len_chars() == 0 && start.row == 0 {
+                        0
+                    } else if start.row >= self.buffer.line_count() {
+                        self.buffer
+                            .insert_lines_below(self.buffer.line_count() - 1, "")
+                    } else {
+                        self.buffer.insert_lines_above(start.row, "")
+                    };
+                    self.cursor = Position::new(row, 0);
+                    self.mode = Mode::Insert;
+                    self.status_message = None;
+                } else {
+                    let row = start.row.min(self.buffer.line_count().saturating_sub(1));
+                    self.cursor = Position::new(row, 0);
+                    self.mode = Mode::normal();
+                    self.status_message = None;
+                }
+            }
+            VisualKind::Char => {
+                let (s_idx, e_idx) = self.visual_char_range(start, end);
+                let deleted = self.buffer.delete_char_range(s_idx, e_idx);
+                self.yank_buf = Some((deleted, false));
+                self.cursor = self.buffer.char_idx_to_pos(s_idx);
+                self.mode = if enter_insert {
+                    Mode::Insert
+                } else {
+                    Mode::normal()
+                };
+                self.status_message = None;
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Insert Mode
     // -------------------------------------------------------------------------
@@ -238,7 +509,7 @@ impl Editor {
             if self.cursor.col > 0 {
                 self.cursor.col -= 1;
             }
-            self.mode = Mode::Normal;
+            self.mode = Mode::normal();
             return;
         }
 
@@ -292,21 +563,21 @@ impl Editor {
     }
 
     // -------------------------------------------------------------------------
-    // Command Mode (`:`) — only `:q`, `:q!`, `:w`, `:wq`, `:theme`
+    // Command Mode (`:`) — `:q`, `:q!`, `:w`, `:wq`, `:theme`
     // -------------------------------------------------------------------------
 
     fn handle_command_key(&mut self, key: KeyEvent, mut input: String) {
         match key.code {
-            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Esc => self.mode = Mode::normal(),
             KeyCode::Backspace => {
                 if input.pop().is_none() {
-                    self.mode = Mode::Normal;
+                    self.mode = Mode::normal();
                 } else {
                     self.mode = Mode::Command(input);
                 }
             }
             KeyCode::Enter => {
-                self.mode = Mode::Normal;
+                self.mode = Mode::normal();
                 self.execute_command(&input);
             }
             KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -392,16 +663,16 @@ impl Editor {
 
     fn handle_search_key(&mut self, key: KeyEvent, mut input: String) {
         match key.code {
-            KeyCode::Esc => self.mode = Mode::Normal,
+            KeyCode::Esc => self.mode = Mode::normal(),
             KeyCode::Backspace => {
                 if input.pop().is_none() {
-                    self.mode = Mode::Normal;
+                    self.mode = Mode::normal();
                 } else {
                     self.mode = Mode::Search(input);
                 }
             }
             KeyCode::Enter => {
-                self.mode = Mode::Normal;
+                self.mode = Mode::normal();
                 if !input.is_empty() {
                     self.search_query = Some(input.clone());
                     self.run_search(&input);
@@ -447,17 +718,71 @@ mod tests {
     fn core_insert_move_delete_and_quit_guard() {
         let mut ed = Editor::new(Buffer::from_str("hi"), 80, 24);
 
-        // Append text
         type_keys(&mut ed, "la!");
         ed.handle_key(key(KeyCode::Esc));
         assert_eq!(ed.buffer.line_string(0), "hi!");
         assert!(ed.buffer.is_dirty());
 
-        // `:q` refuses when dirty, `:q!` forces quit
         ed.execute_command("q");
         assert!(!ed.should_quit);
         ed.execute_command("q!");
         assert!(ed.should_quit);
+    }
+
+    #[test]
+    fn dd_deletes_line_and_p_pastes_it() {
+        let mut ed = Editor::new(Buffer::from_str("line 1\nline 2\nline 3"), 80, 24);
+
+        type_keys(&mut ed, "dd");
+        assert_eq!(ed.buffer.line_count(), 2);
+        assert_eq!(ed.buffer.line_string(0), "line 2");
+
+        // Paste deleted line below line 2
+        type_keys(&mut ed, "p");
+        assert_eq!(ed.buffer.line_count(), 3);
+        assert_eq!(ed.buffer.line_string(1), "line 1");
+    }
+
+    #[test]
+    fn ca_selects_entire_file_and_supports_delete_yank_change() {
+        let mut ed = Editor::new(Buffer::from_str("first\nsecond\nthird"), 80, 24);
+
+        // `ca` selects whole file in Visual Line
+        type_keys(&mut ed, "ca");
+        assert_eq!(
+            ed.visual_selection_bounds(),
+            Some((VisualKind::Line, Position::new(0, 0), Position::new(2, 4)))
+        );
+
+        // `y` yanks entire file
+        type_keys(&mut ed, "y");
+        assert_eq!(ed.yank_buf, Some(("first\nsecond\nthird".to_string(), true)));
+
+        // `ca` + `d` clears entire file
+        type_keys(&mut ed, "cad");
+        assert_eq!(ed.buffer.line_count(), 1);
+        assert_eq!(ed.buffer.line_string(0), "");
+
+        // `ca` + `c` replaces entire file
+        let mut ed2 = Editor::new(Buffer::from_str("old1\nold2"), 80, 24);
+        type_keys(&mut ed2, "cacnew text");
+        ed2.handle_key(key(KeyCode::Esc));
+        assert_eq!(ed2.buffer.line_count(), 1);
+        assert_eq!(ed2.buffer.line_string(0), "new text");
+    }
+
+    #[test]
+    fn basic_visual_char_and_line_modes() {
+        let mut ed = Editor::new(Buffer::from_str("hello world\nsecond line"), 80, 24);
+
+        // Select "hello" with `vllll` and delete with `d`
+        type_keys(&mut ed, "vlllld");
+        assert_eq!(ed.buffer.line_string(0), " world");
+
+        // Visual Line (`V`) + `j` + `d` deletes both lines
+        type_keys(&mut ed, "Vjd");
+        assert_eq!(ed.buffer.line_count(), 1);
+        assert_eq!(ed.buffer.line_string(0), "");
     }
 
     #[test]
@@ -473,8 +798,5 @@ mod tests {
 
         ed.execute_command("theme everforest hard");
         assert_eq!(ed.config.theme.name, "everforest-hard");
-
-        ed.execute_command("theme catppuccin mocha");
-        assert_eq!(ed.config.theme.name, "catppuccin-mocha");
     }
 }

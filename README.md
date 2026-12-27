@@ -49,6 +49,10 @@ foxvim path/to/file.txt
 | `h` `j` `k` `l` / Arrows | Move cursor |
 | `i` / `a` / `o` | Enter Insert mode |
 | `x` | Delete character under cursor |
+| `dd` | Delete current line |
+| `v` / `V` | Visual (char) / Visual Line mode (`d`/`x` delete, `c` replace, `y` yank) |
+| `ca` | **Choose All** — select the entire file in Visual Line mode |
+| `p` | Paste last yanked or deleted text/line |
 | `Esc` | Return to Normal mode / clear search highlight |
 | `/<text>` + `Enter` | Search forward (`n` for next match) |
 | `:w [file]` | Save file |

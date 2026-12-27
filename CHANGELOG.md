@@ -5,6 +5,17 @@ All notable changes to **FoxVim** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-27
+
+### Added
+- **`dd`** in Normal mode — delete the current line (stores deleted line for paste with `p`).
+- **`ca` (Choose All)** in Normal mode — instantly select the entire file in Visual Line mode (`cad` delete all, `cac` replace all, `cay` yank all).
+- **Basic Visual mode**:
+  - `v` (character-wise) and `V` (line-wise) selection with theme-aware highlighting and `VISUAL` / `V-LINE` status bar badge.
+  - Navigation (`h`/`j`/`k`/`l`, arrow keys) to expand/shrink selection.
+  - Selection actions: `d`/`x`/`Delete`/`Backspace` (delete), `c` (delete and enter Insert mode), `y` (yank), plus `p` in Normal mode to paste.
+- Pending key indicator (`d`, `c`) in the bottom-right corner and underscore cursor feedback.
+
 ## [0.1.0] - 2026-12-26
 
 Initial minimal release of **FoxVim** — a lightweight, fast modal text editor written in Rust.

@@ -1,6 +1,6 @@
 # Maintainer: davidykmisha2015-prog <davidykmisha2015@gmail.com>
 pkgname=foxvim
-pkgver=0.1.0
+pkgver=0.1.5
 pkgrel=1
 pkgdesc="A minimal, fast modal text editor inspired by Vim, written in Rust"
 arch=('x86_64' 'aarch64')

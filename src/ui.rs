@@ -7,7 +7,8 @@ use crossterm::style::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::editor::{Editor, Mode, TAB_STOP};
+use crate::buffer::Position;
+use crate::editor::{Editor, Mode, VisualKind, TAB_STOP};
 
 pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
     let total_cols = ed.viewport_cols;
@@ -39,7 +40,13 @@ pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
             let y = ed.cursor.row.saturating_sub(ed.scroll_row);
             (x, y, SetCursorStyle::SteadyBar)
         }
-        Mode::Normal => {
+        Mode::Normal { pending: Some(_) } => {
+            let vcol = ed.visual_col_of(ed.cursor.row, ed.cursor.col);
+            let x = gutter_w + vcol.saturating_sub(ed.scroll_col);
+            let y = ed.cursor.row.saturating_sub(ed.scroll_row);
+            (x, y, SetCursorStyle::SteadyUnderScore)
+        }
+        Mode::Normal { pending: None } | Mode::Visual { .. } => {
             let vcol = ed.visual_col_of(ed.cursor.row, ed.cursor.col);
             let x = gutter_w + vcol.saturating_sub(ed.scroll_col);
             let y = ed.cursor.row.saturating_sub(ed.scroll_row);
@@ -95,10 +102,12 @@ fn render_welcome_screen(
 
     const SHORTCUTS: &[(&str, &str)] = &[
         ("i          ", "Insert mode"),
+        ("v / V      ", "Visual / Visual Line mode"),
+        ("ca         ", "Choose All (select whole file)"),
+        ("dd         ", "Delete current line"),
         ("/<text>    ", "Search in file (n = next)"),
         (":theme list", "List & switch themes"),
-        (":wq        ", "Save and quit"),
-        (":q / :q!   ", "Quit / force quit"),
+        (":wq / :q!  ", "Save & quit / force quit"),
     ];
 
     for r in 0..text_rows {
@@ -241,6 +250,17 @@ fn render_welcome_screen(
     queue!(out, ResetColor)
 }
 
+fn is_char_in_visual(
+    visual: Option<(VisualKind, Position, Position)>,
+    pos: Position,
+) -> bool {
+    match visual {
+        Some((VisualKind::Char, start, end)) => pos >= start && pos <= end,
+        Some((VisualKind::Line, start, end)) => pos.row >= start.row && pos.row <= end.row,
+        None => false,
+    }
+}
+
 fn render_text_viewport(
     ed: &Editor,
     out: &mut BufWriter<io::Stdout>,
@@ -251,6 +271,7 @@ fn render_text_viewport(
 ) -> io::Result<()> {
     let theme = &ed.config.theme;
     let line_count = ed.buffer.line_count();
+    let visual = ed.visual_selection_bounds();
     let search_query = ed.search_query.as_deref();
 
     for screen_row in 0..text_rows {
@@ -294,6 +315,11 @@ fn render_text_viewport(
         let scroll_col = ed.scroll_col;
         let max_vcol = scroll_col + text_cols;
 
+        let line_selected_entirely = matches!(
+            visual,
+            Some((VisualKind::Line, start, end)) if doc_row >= start.row && doc_row <= end.row
+        );
+
         queue!(
             out,
             SetBackgroundColor(theme.bg),
@@ -319,11 +345,19 @@ fn render_text_viewport(
                 break;
             }
 
+            let is_selected = line_selected_entirely
+                || is_char_in_visual(visual, Position::new(doc_row, char_idx));
             let is_search_hit = search_matches
                 .iter()
                 .any(|&(s, len)| char_idx >= s && char_idx < s + len);
 
-            if is_search_hit {
+            if is_selected {
+                queue!(
+                    out,
+                    SetBackgroundColor(theme.selection_bg),
+                    SetForegroundColor(theme.selection_fg)
+                )?;
+            } else if is_search_hit {
                 queue!(
                     out,
                     SetBackgroundColor(theme.search_bg),
@@ -336,7 +370,7 @@ fn render_text_viewport(
                 printed_cols += width;
             }
 
-            if is_search_hit {
+            if is_selected || is_search_hit {
                 queue!(
                     out,
                     SetBackgroundColor(theme.bg),
@@ -348,11 +382,22 @@ fn render_text_viewport(
         }
 
         if printed_cols < text_cols {
-            queue!(
-                out,
-                SetBackgroundColor(theme.bg),
-                crossterm::style::Print(" ".repeat(text_cols - printed_cols)),
-            )?;
+            let remaining = text_cols - printed_cols;
+            if line_selected_entirely {
+                queue!(
+                    out,
+                    SetBackgroundColor(theme.selection_bg),
+                    crossterm::style::Print(" "),
+                    SetBackgroundColor(theme.bg),
+                    crossterm::style::Print(" ".repeat(remaining - 1)),
+                )?;
+            } else {
+                queue!(
+                    out,
+                    SetBackgroundColor(theme.bg),
+                    crossterm::style::Print(" ".repeat(remaining)),
+                )?;
+            }
         }
         queue!(out, ResetColor)?;
     }
@@ -370,8 +415,9 @@ fn render_status_bar(
     queue!(out, MoveTo(0, row))?;
 
     let mode_bg = match ed.mode {
-        Mode::Normal => theme.mode_normal,
+        Mode::Normal { .. } => theme.mode_normal,
         Mode::Insert => theme.mode_insert,
+        Mode::Visual { .. } => theme.mode_visual,
         Mode::Command(_) => theme.mode_command,
         Mode::Search(_) => theme.mode_search,
     };
@@ -471,8 +517,18 @@ fn render_command_line(
             )?;
         }
         _ => {
+            let pending_char = match ed.mode {
+                Mode::Normal { pending } => pending,
+                _ => None,
+            };
+            let msg_max = if pending_char.is_some() {
+                total_cols.saturating_sub(3)
+            } else {
+                total_cols
+            };
+
             if let Some(msg) = &ed.status_message {
-                let text: String = msg.text.chars().take(total_cols).collect();
+                let text: String = msg.text.chars().take(msg_max).collect();
                 if msg.is_error {
                     queue!(
                         out,
@@ -489,6 +545,21 @@ fn render_command_line(
                         SetBackgroundColor(theme.cmd_bg),
                         SetForegroundColor(theme.cmd_info_fg),
                         crossterm::style::Print(&text),
+                        ResetColor
+                    )?;
+                }
+            }
+
+            if let Some(ch) = pending_char {
+                if total_cols >= 2 {
+                    queue!(
+                        out,
+                        MoveTo((total_cols - 2) as u16, row),
+                        SetBackgroundColor(theme.cmd_bg),
+                        SetForegroundColor(theme.cmd_accent_fg),
+                        SetAttribute(Attribute::Bold),
+                        crossterm::style::Print(ch),
+                        SetAttribute(Attribute::Reset),
                         ResetColor
                     )?;
                 }

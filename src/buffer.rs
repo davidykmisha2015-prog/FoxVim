@@ -170,6 +170,89 @@ impl Buffer {
         true
     }
 
+    pub fn slice_char_range(&self, start_idx: usize, end_idx: usize) -> String {
+        let start = start_idx.min(self.rope.len_chars());
+        let end = end_idx.min(self.rope.len_chars());
+        if start >= end {
+            return String::new();
+        }
+        self.rope.slice(start..end).to_string()
+    }
+
+    pub fn delete_char_range(&mut self, start_idx: usize, end_idx: usize) -> String {
+        let start = start_idx.min(self.rope.len_chars());
+        let end = end_idx.min(self.rope.len_chars());
+        if start >= end {
+            return String::new();
+        }
+        let deleted = self.rope.slice(start..end).to_string();
+        self.rope.remove(start..end);
+        self.dirty = true;
+        deleted
+    }
+
+    pub fn get_lines_text(&self, start_row: usize, end_row: usize) -> String {
+        let last = self.line_count().saturating_sub(1);
+        let s = start_row.min(last);
+        let e = end_row.min(last);
+        if s > e {
+            return String::new();
+        }
+        (s..=e)
+            .map(|r| self.line_string(r))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Delete inclusive line range `start_row..=end_row` and return deleted lines joined by `\n`.
+    pub fn delete_lines(&mut self, start_row: usize, end_row: usize) -> String {
+        let total = self.line_count();
+        let s = start_row.min(total.saturating_sub(1));
+        let e = end_row.min(total.saturating_sub(1));
+        if s > e {
+            return String::new();
+        }
+        let text = self.get_lines_text(s, e);
+
+        if s == 0 && e == total - 1 {
+            self.rope.remove(0..self.rope.len_chars());
+        } else if e == total - 1 {
+            let start_idx = self.rope.line_to_char(s).saturating_sub(1);
+            self.rope.remove(start_idx..self.rope.len_chars());
+        } else {
+            let start_idx = self.rope.line_to_char(s);
+            let end_idx = self.rope.line_to_char(e + 1);
+            self.rope.remove(start_idx..end_idx);
+        }
+
+        self.dirty = true;
+        text
+    }
+
+    pub fn insert_lines_below(&mut self, row: usize, text: &str) -> usize {
+        let target_row = row.min(self.line_count().saturating_sub(1));
+        let insert_idx = self.rope.line_to_char(target_row) + self.line_len(target_row);
+        self.rope.insert(insert_idx, &format!("\n{text}"));
+        self.dirty = true;
+        target_row + 1
+    }
+
+    pub fn insert_lines_above(&mut self, row: usize, text: &str) -> usize {
+        let target_row = row.min(self.line_count().saturating_sub(1));
+        let insert_idx = self.rope.line_to_char(target_row);
+        self.rope.insert(insert_idx, &format!("{text}\n"));
+        self.dirty = true;
+        target_row
+    }
+
+    pub fn char_at_idx(&self, idx: usize) -> Option<char> {
+        if idx < self.rope.len_chars() {
+            Some(self.rope.char(idx))
+        } else {
+            None
+        }
+    }
+
     /// Find all occurrences of `query` on `row`, returning `(start_col, match_len_chars)`.
     pub fn find_matches_in_line(&self, row: usize, query: &str) -> Vec<(usize, usize)> {
         if query.is_empty() || row >= self.line_count() {
