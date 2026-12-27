@@ -1,6 +1,6 @@
 # Maintainer: davidykmisha2015-prog <davidykmisha2015@gmail.com>
 pkgname=foxvim
-pkgver=0.1.5
+pkgver=0.1.6
 pkgrel=1
 pkgdesc="A minimal, fast modal text editor inspired by Vim, written in Rust"
 arch=('x86_64' 'aarch64')
@@ -34,6 +34,7 @@ check() {
 package() {
     cd "FoxVim-$pkgver"
     install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+    ln -sf "$pkgname" "$pkgdir/usr/bin/fvim"
     install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
     if [ -f "LICENSE" ]; then
         install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

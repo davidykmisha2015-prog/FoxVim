@@ -1,13 +1,11 @@
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use unicode_width::UnicodeWidthChar;
 
 use crate::buffer::{Buffer, Position};
 use crate::config::Config;
 use crate::theme::Theme;
-
-pub const TAB_STOP: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisualKind {
@@ -63,6 +61,8 @@ pub struct Editor {
     pub mode: Mode,
     pub config: Config,
     pub status_message: Option<StatusMessage>,
+    pub hover_hint: Option<String>,
+    pub help_hover_enabled: bool,
     pub search_query: Option<String>,
     /// Minimal yank buffer: `(text, is_linewise)`.
     pub yank_buf: Option<(String, bool)>,
@@ -83,6 +83,8 @@ impl Editor {
             mode: Mode::normal(),
             config: Config::default(),
             status_message: None,
+            hover_hint: None,
+            help_hover_enabled: false,
             search_query: None,
             yank_buf: None,
             show_welcome: false,
@@ -112,6 +114,9 @@ impl Editor {
     }
 
     pub fn gutter_width(&self) -> usize {
+        if !self.config.number {
+            return 0;
+        }
         self.buffer.line_count().to_string().len().max(3) + 2
     }
 
@@ -121,15 +126,105 @@ impl Editor {
 
     pub fn visual_col_of(&self, row: usize, char_col: usize) -> usize {
         let line = self.buffer.line_string(row);
+        let ts = self.config.tab_stop.max(1);
         let mut vcol = 0usize;
         for ch in line.chars().take(char_col) {
             if ch == '\t' {
-                vcol += TAB_STOP - (vcol % TAB_STOP);
+                vcol += ts - (vcol % ts);
             } else {
                 vcol += ch.width().unwrap_or(1);
             }
         }
         vcol
+    }
+
+    /// Computes a contextual config hint when hovering over any UI element at `(col, row)`.
+    pub fn hover_hint_at(&self, col: usize, row: usize) -> Option<String> {
+        if !self.help_hover_enabled {
+            return None;
+        }
+        let status_row = self.viewport_rows;
+        let cmd_row = self.viewport_rows + 1;
+        let theme = self.config.theme.name;
+
+        if row == cmd_row {
+            return Some(format!(
+                "Hover help -> :h toggles on/off  |  fox.opt.hover_hints = {}  (settings.lua)",
+                self.config.hover_hints
+            ));
+        }
+
+        if row == status_row {
+            let mode_w = self.mode.label().len() + 2;
+            let right_info = format!(
+                " {} │ {}:{} ",
+                theme,
+                self.cursor.row + 1,
+                self.cursor.col + 1
+            );
+            let right_w: usize = right_info.chars().map(|c| c.width().unwrap_or(1)).sum();
+
+            if col < mode_w {
+                return Some(format!(
+                    "Mode badge -> fox.opt.theme = \"{theme}\"  (or :theme list)"
+                ));
+            }
+            if col >= self.viewport_cols.saturating_sub(right_w) {
+                return Some(format!(
+                    "Theme -> fox.opt.theme = \"{theme}\"  (~/.config/foxvim/settings.lua)"
+                ));
+            }
+            return Some(format!(
+                "Status bar -> fox.opt.theme = \"{theme}\"  |  Commands: :w  :wq  :q  :q!"
+            ));
+        }
+
+        if self.show_welcome {
+            return Some(format!(
+                "Welcome screen -> fox.opt.welcome = {}  |  fox.opt.theme = \"{theme}\"  (settings.lua)",
+                self.config.welcome
+            ));
+        }
+
+        let gutter_w = self.gutter_width();
+        if gutter_w > 0 && col < gutter_w {
+            return Some(format!(
+                "Line numbers -> fox.opt.number = {}  (~/.config/foxvim/settings.lua)",
+                self.config.number
+            ));
+        }
+
+        let doc_row = self.scroll_row + row;
+        if doc_row >= self.buffer.line_count() {
+            return Some(format!(
+                "Canvas / ~ lines -> fox.opt.theme = \"{theme}\"  (~/.config/foxvim/settings.lua)"
+            ));
+        }
+
+        Some(format!(
+            "Editor & tabs -> fox.opt.tab_stop = {}  |  fox.opt.theme = \"{theme}\"  (settings.lua)",
+            self.config.tab_stop
+        ))
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Moved => {
+                if self.help_hover_enabled {
+                    self.hover_hint = self.hover_hint_at(mouse.column as usize, mouse.row as usize);
+                }
+            }
+            MouseEventKind::ScrollUp if !self.show_welcome => {
+                self.cursor.row = self.cursor.row.saturating_sub(3);
+                self.ensure_cursor_visible();
+            }
+            MouseEventKind::ScrollDown if !self.show_welcome => {
+                let last = self.buffer.line_count().saturating_sub(1);
+                self.cursor.row = (self.cursor.row + 3).min(last);
+                self.ensure_cursor_visible();
+            }
+            _ => {}
+        }
     }
 
     pub fn visual_selection_bounds(&self) -> Option<(VisualKind, Position, Position)> {
@@ -175,6 +270,7 @@ impl Editor {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        self.hover_hint = None;
         match self.mode.clone() {
             Mode::Normal { pending } => self.handle_normal_key(key, pending),
             Mode::Insert => self.handle_insert_key(key),
@@ -521,7 +617,8 @@ impl Editor {
                 self.cursor = self.buffer.insert_char(self.cursor, '\n');
             }
             KeyCode::Tab => {
-                self.cursor = self.buffer.insert_str(self.cursor, &" ".repeat(TAB_STOP));
+                let spaces = " ".repeat(self.config.tab_stop.max(1));
+                self.cursor = self.buffer.insert_str(self.cursor, &spaces);
             }
             KeyCode::Backspace => {
                 let idx = self.buffer.pos_to_char_idx(self.cursor);
@@ -618,6 +715,15 @@ impl Editor {
                 Err(e) => self.set_error(format!("Write failed: {e}")),
             },
             "theme" => self.execute_theme_command(arg),
+            "h" | "help" => {
+                self.help_hover_enabled = !self.help_hover_enabled;
+                self.hover_hint = None;
+                if self.help_hover_enabled {
+                    self.set_info("Help mode ON — hover mouse over any UI element (:h to turn off)");
+                } else {
+                    self.set_info("Help mode OFF");
+                }
+            }
             _ => self.set_error(format!("Unknown command: {trimmed}")),
         }
     }
@@ -798,5 +904,39 @@ mod tests {
 
         ed.execute_command("theme everforest hard");
         assert_eq!(ed.config.theme.name, "everforest-hard");
+    }
+
+    #[test]
+    fn hover_hints_toggle_with_h_command_and_identify_ui_elements() {
+        let mut ed = Editor::new(Buffer::from_str("hello\nworld"), 80, 24);
+
+        // Off by default until `:h` is run
+        assert!(!ed.help_hover_enabled);
+        assert!(ed.hover_hint_at(1, 0).is_none());
+
+        // `:h` enables hover-to-config mode
+        ed.execute_command("h");
+        assert!(ed.help_hover_enabled);
+
+        let gutter_hint = ed.hover_hint_at(1, 0).unwrap();
+        assert!(gutter_hint.contains("fox.opt.number"));
+
+        let text_hint = ed.hover_hint_at(10, 0).unwrap();
+        assert!(text_hint.contains("fox.opt.tab_stop"));
+
+        let mode_hint = ed.hover_hint_at(2, ed.viewport_rows).unwrap();
+        assert!(mode_hint.contains("fox.opt.theme"));
+
+        let cmd_hint = ed.hover_hint_at(5, ed.viewport_rows + 1).unwrap();
+        assert!(cmd_hint.contains(":h"));
+
+        ed.show_welcome = true;
+        let welcome_hint = ed.hover_hint_at(20, 5).unwrap();
+        assert!(welcome_hint.contains("fox.opt.welcome"));
+
+        // `:h` again disables hover mode
+        ed.execute_command("h");
+        assert!(!ed.help_hover_enabled);
+        assert!(ed.hover_hint_at(1, 0).is_none());
     }
 }

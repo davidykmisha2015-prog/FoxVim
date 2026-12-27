@@ -5,10 +5,26 @@ use std::path::{Path, PathBuf};
 
 use crate::theme::Theme;
 
-/// Minimal FoxVim config — stores only the active theme in `~/.config/foxvim/settings.lua`.
-#[derive(Debug, Clone, Default)]
+/// FoxVim configuration stored in Lua syntax at `~/.config/foxvim/settings.lua`.
+#[derive(Debug, Clone)]
 pub struct Config {
     pub theme: Theme,
+    pub number: bool,
+    pub tab_stop: usize,
+    pub welcome: bool,
+    pub hover_hints: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            number: true,
+            tab_stop: 4,
+            welcome: true,
+            hover_hints: false,
+        }
+    }
 }
 
 impl Config {
@@ -28,10 +44,19 @@ impl Config {
             })
     }
 
-    pub fn load() -> Self {
-        match Self::default_path() {
-            Some(path) => Self::load_from_path(&path),
-            None => Self::default(),
+    /// Loads config from `~/.config/foxvim/settings.lua`.
+    /// If the file does not exist yet, creates a default annotated `settings.lua` so the user
+    /// can inspect and edit it right away.
+    pub fn load_or_create() -> Self {
+        let Some(path) = Self::default_path() else {
+            return Self::default();
+        };
+        if path.exists() {
+            Self::load_from_path(&path)
+        } else {
+            let cfg = Self::default();
+            let _ = cfg.save_to_path(&path);
+            cfg
         }
     }
 
@@ -39,20 +64,59 @@ impl Config {
         let Ok(content) = fs::read_to_string(path) else {
             return Self::default();
         };
+        Self::parse_from_str(&content)
+    }
+
+    pub fn parse_from_str(content: &str) -> Self {
         let mut cfg = Self::default();
         for raw_line in content.lines() {
             let line = raw_line.split("--").next().unwrap_or("").trim();
-            if let Some((lhs, rhs)) = line.split_once('=') {
-                let key = lhs
-                    .trim()
-                    .strip_prefix("fox.opt.")
-                    .unwrap_or_else(|| lhs.trim());
-                if key == "theme" {
-                    let val = rhs.trim().trim_matches('"').trim_matches('\'');
+            if line.is_empty() {
+                continue;
+            }
+            let Some((lhs, rhs)) = line.split_once('=') else {
+                continue;
+            };
+            let key = lhs
+                .trim()
+                .strip_prefix("fox.opt.")
+                .unwrap_or_else(|| lhs.trim());
+            let val = rhs
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+
+            match key {
+                "theme" => {
                     if let Some(t) = Theme::by_name(val) {
                         cfg.theme = t;
                     }
                 }
+                "number" | "nu" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.number = b;
+                    }
+                }
+                "tab_stop" | "tabstop" | "ts" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        if (1..=16).contains(&n) {
+                            cfg.tab_stop = n;
+                        }
+                    }
+                }
+                "welcome" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.welcome = b;
+                    }
+                }
+                "hover_hints" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.hover_hints = b;
+                    }
+                }
+                _ => {}
             }
         }
         cfg
@@ -70,11 +134,19 @@ impl Config {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let content = format!(
-            "-- FoxVim settings (auto-saved)\nfox.opt.theme = \"{}\"\n",
-            self.theme.name
-        );
-        fs::write(path, content)
+        fs::write(path, self.to_lua_string())
+    }
+
+    pub fn to_lua_string(&self) -> String {
+        format!(
+            "-- FoxVim settings (~/.config/foxvim/settings.lua)\n\
+             fox.opt.theme = \"{}\"        -- colorscheme (see :theme list)\n\
+             fox.opt.number = {}           -- show line numbers\n\
+             fox.opt.tab_stop = {}         -- spaces per Tab (1..16)\n\
+             fox.opt.welcome = {}          -- show welcome screen when opened without a file\n\
+             fox.opt.hover_hints = {}      -- start with :h hover config hints enabled\n",
+            self.theme.name, self.number, self.tab_stop, self.welcome, self.hover_hints
+        )
     }
 }
 
@@ -83,17 +155,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saves_and_loads_theme() {
+    fn saves_and_loads_all_settings() {
         let mut path = env::temp_dir();
-        path.push(format!("foxvim_min_cfg_{}.lua", std::process::id()));
+        path.push(format!("foxvim_v016_cfg_{}.lua", std::process::id()));
 
         let cfg = Config {
             theme: Theme::by_name("everforest-hard").unwrap(),
+            number: false,
+            tab_stop: 2,
+            welcome: false,
+            hover_hints: true,
         };
         cfg.save_to_path(&path).unwrap();
 
         let loaded = Config::load_from_path(&path);
         assert_eq!(loaded.theme.name, "everforest-hard");
+        assert!(!loaded.number);
+        assert_eq!(loaded.tab_stop, 2);
+        assert!(!loaded.welcome);
+        assert!(loaded.hover_hints);
 
         let _ = fs::remove_file(&path);
     }

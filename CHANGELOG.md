@@ -5,6 +5,29 @@ All notable changes to **FoxVim** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-27
+
+Minor configuration & ergonomics update adding interactive hover-to-config hints and the short `fvim` launcher alias.
+
+### Added
+
+#### Interactive Hover-to-Config Hints (`:h`)
+- `:h` (or `:help`) in Command mode toggles interactive Help mode on/off (with live `EnableMouseCapture` / `DisableMouseCapture` and a `HELP` badge in the status bar).
+- While Help mode is active, hovering over the line numbers, mode badge, theme block, status bar, text area, welcome screen, or command bar displays a live `[Config]` hint showing the exact `fox.opt.*` key to edit in `~/.config/foxvim/settings.lua`.
+- Mouse wheel scrolling (`ScrollUp` / `ScrollDown`) while Help mode is active.
+
+#### Expanded Configuration (`~/.config/foxvim/settings.lua`)
+- Auto-creates an annotated `~/.config/foxvim/settings.lua` on first launch if missing.
+- Supported options:
+  - `fox.opt.theme` — active colorscheme.
+  - `fox.opt.number` — toggle line number gutter.
+  - `fox.opt.tab_stop` — spaces per Tab (`1..16`).
+  - `fox.opt.welcome` — toggle welcome screen when launched without a file.
+  - `fox.opt.hover_hints` — start with `:h` hover hints already enabled (defaults to `false`).
+
+#### Short Launcher Alias (`fvim`)
+- Added `fvim` binary (`src/bin/fvim.rs` + shared `src/lib.rs`), installed automatically alongside `foxvim` via `cargo install foxvim` (and symlinked in `PKGBUILD`).
+
 ## [0.1.5] - 2026-12-27
 
 ### Added

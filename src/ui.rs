@@ -8,7 +8,7 @@ use crossterm::style::{
 use unicode_width::UnicodeWidthChar;
 
 use crate::buffer::Position;
-use crate::editor::{Editor, Mode, VisualKind, TAB_STOP};
+use crate::editor::{Editor, Mode, VisualKind};
 
 pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
     let total_cols = ed.viewport_cols;
@@ -106,6 +106,7 @@ fn render_welcome_screen(
         ("ca         ", "Choose All (select whole file)"),
         ("dd         ", "Delete current line"),
         ("/<text>    ", "Search in file (n = next)"),
+        (":h         ", "Toggle hover config help"),
         (":theme list", "List & switch themes"),
         (":wq / :q!  ", "Save & quit / force quit"),
     ];
@@ -291,19 +292,21 @@ fn render_text_viewport(
             continue;
         }
 
-        // Line number gutter
-        let num_width = gutter_w - 2;
-        let fg = if doc_row == ed.cursor.row {
-            theme.gutter_current_fg
-        } else {
-            theme.gutter_fg
-        };
-        queue!(
-            out,
-            SetBackgroundColor(theme.gutter_bg),
-            SetForegroundColor(fg),
-            crossterm::style::Print(format!(" {:>width$} ", doc_row + 1, width = num_width)),
-        )?;
+        // Line number gutter (respects `fox.opt.number`)
+        if gutter_w > 0 {
+            let num_width = gutter_w - 2;
+            let fg = if doc_row == ed.cursor.row {
+                theme.gutter_current_fg
+            } else {
+                theme.gutter_fg
+            };
+            queue!(
+                out,
+                SetBackgroundColor(theme.gutter_bg),
+                SetForegroundColor(fg),
+                crossterm::style::Print(format!(" {:>width$} ", doc_row + 1, width = num_width)),
+            )?;
+        }
 
         let search_matches = match search_query {
             Some(q) => ed.buffer.find_matches_in_line(doc_row, q),
@@ -327,9 +330,10 @@ fn render_text_viewport(
         )?;
 
         let mut printed_cols = 0usize;
+        let tab_stop = ed.config.tab_stop.max(1);
         for (char_idx, ch) in line.chars().enumerate() {
             let (rendered, width) = if ch == '\t' {
-                let w = TAB_STOP - (vcol % TAB_STOP);
+                let w = tab_stop - (vcol % tab_stop);
                 (" ".repeat(w), w)
             } else {
                 let w = ch.width().unwrap_or(1);
@@ -425,8 +429,10 @@ fn render_status_bar(
     let mode_pill = format!(" {} ", ed.mode.label());
     let dirty_flag = if ed.buffer.is_dirty() { " [+]" } else { "" };
     let file_info = format!(" {}{}", ed.buffer.display_name(), dirty_flag);
+    let help_badge = if ed.help_hover_enabled { "HELP │ " } else { "" };
     let right_info = format!(
-        " {} │ {}:{} ",
+        " {}{} │ {}:{} ",
+        help_badge,
         theme.name,
         ed.cursor.row + 1,
         ed.cursor.col + 1
@@ -527,7 +533,23 @@ fn render_command_line(
                 total_cols
             };
 
-            if let Some(msg) = &ed.status_message {
+            if let Some(hint) = &ed.hover_hint {
+                let badge = "[Config] ";
+                let max_body = msg_max.saturating_sub(badge.len());
+                let body: String = hint.chars().take(max_body).collect();
+                queue!(
+                    out,
+                    SetBackgroundColor(theme.cmd_bg),
+                    SetForegroundColor(theme.cmd_search_fg),
+                    SetAttribute(Attribute::Bold),
+                    crossterm::style::Print(badge),
+                    SetAttribute(Attribute::Reset),
+                    SetBackgroundColor(theme.cmd_bg),
+                    SetForegroundColor(theme.cmd_fg),
+                    crossterm::style::Print(body),
+                    ResetColor
+                )?;
+            } else if let Some(msg) = &ed.status_message {
                 let text: String = msg.text.chars().take(msg_max).collect();
                 if msg.is_error {
                     queue!(

@@ -1,6 +1,6 @@
 [package]
 name = "foxvim"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "A minimal, fast modal text editor inspired by Vim, written in Rust"
 license = "GPL-3.0-only"
@@ -8,7 +8,7 @@ repository = "https://github.com/davidykmisha2015-prog/FoxVim"
 readme = "README.md"
 keywords = ["vim", "editor", "terminal", "tui", "modal"]
 categories = ["command-line-utilities", "text-editors"]
-include = ["src/*.rs", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]
 crossterm = "0.28"
