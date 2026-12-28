@@ -5,6 +5,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::buffer::{Buffer, Position};
 use crate::config::Config;
+use crate::syntax::Language;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +114,13 @@ impl Editor {
         });
     }
 
+    pub fn language(&self) -> Option<Language> {
+        if !self.config.syntax {
+            return None;
+        }
+        self.buffer.path().and_then(Language::from_path)
+    }
+
     pub fn gutter_width(&self) -> usize {
         if !self.config.number {
             return 0;
@@ -156,8 +164,15 @@ impl Editor {
 
         if row == status_row {
             let mode_w = self.mode.label().len() + 2;
+            let help_badge = if self.help_hover_enabled { "HELP │ " } else { "" };
+            let lang_badge = match self.language() {
+                Some(l) => format!("{} │ ", l.label()),
+                None => String::new(),
+            };
             let right_info = format!(
-                " {} │ {}:{} ",
+                " {}{}{} │ {}:{} ",
+                help_badge,
+                lang_badge,
                 theme,
                 self.cursor.row + 1,
                 self.cursor.col + 1
@@ -202,8 +217,8 @@ impl Editor {
         }
 
         Some(format!(
-            "Editor & tabs -> fox.opt.tab_stop = {}  |  fox.opt.theme = \"{theme}\"  (settings.lua)",
-            self.config.tab_stop
+            "Editor -> fox.opt.syntax = {} | fox.opt.tab_stop = {} | fox.opt.theme = \"{theme}\"",
+            self.config.syntax, self.config.tab_stop
         ))
     }
 

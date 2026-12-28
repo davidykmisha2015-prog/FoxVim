@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::buffer::Position;
 use crate::editor::{Editor, Mode, VisualKind};
+use crate::syntax::{highlight_line, TokenKind};
 
 pub fn render(ed: &Editor, out: &mut BufWriter<io::Stdout>) -> io::Result<()> {
     let total_cols = ed.viewport_cols;
@@ -274,6 +275,7 @@ fn render_text_viewport(
     let line_count = ed.buffer.line_count();
     let visual = ed.visual_selection_bounds();
     let search_query = ed.search_query.as_deref();
+    let lang = ed.language();
 
     for screen_row in 0..text_rows {
         queue!(out, MoveTo(0, screen_row as u16))?;
@@ -314,6 +316,7 @@ fn render_text_viewport(
         };
 
         let line = ed.buffer.line_string(doc_row);
+        let tokens = lang.map(|l| highlight_line(l, &line));
         let mut vcol = 0usize;
         let scroll_col = ed.scroll_col;
         let max_vcol = scroll_col + text_cols;
@@ -366,6 +369,13 @@ fn render_text_viewport(
                     out,
                     SetBackgroundColor(theme.search_bg),
                     SetForegroundColor(theme.search_fg)
+                )?;
+            } else if let Some(ref toks) = tokens {
+                let kind = toks.get(char_idx).copied().unwrap_or(TokenKind::Normal);
+                queue!(
+                    out,
+                    SetBackgroundColor(theme.bg),
+                    SetForegroundColor(theme.syntax_color(kind))
                 )?;
             }
 
@@ -430,9 +440,14 @@ fn render_status_bar(
     let dirty_flag = if ed.buffer.is_dirty() { " [+]" } else { "" };
     let file_info = format!(" {}{}", ed.buffer.display_name(), dirty_flag);
     let help_badge = if ed.help_hover_enabled { "HELP │ " } else { "" };
+    let lang_badge = match ed.language() {
+        Some(l) => format!("{} │ ", l.label()),
+        None => String::new(),
+    };
     let right_info = format!(
-        " {}{} │ {}:{} ",
+        " {}{}{} │ {}:{} ",
         help_badge,
+        lang_badge,
         theme.name,
         ed.cursor.row + 1,
         ed.cursor.col + 1

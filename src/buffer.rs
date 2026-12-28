@@ -89,6 +89,10 @@ impl Buffer {
         Ok(target)
     }
 
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     pub fn display_name(&self) -> String {
         match &self.path {
             Some(p) => p.display().to_string(),

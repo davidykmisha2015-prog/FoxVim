@@ -5,6 +5,30 @@ All notable changes to **FoxVim** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-12-28
+
+Minor update adding built-in syntax highlighting for 6 languages and the full **Kanagawa** theme family.
+
+### Added
+
+#### Syntax Highlighting (6 Languages)
+- Lightweight, zero-dependency, UTF-8-safe tokenizer (`src/syntax.rs`) highlighting keywords, types, strings, numbers, comments, functions, and macros/directives/sections:
+  - **Python** (`.py`, `.pyi`, `.pyw`) — keywords, builtins, `@decorators`, prefixed strings (`f"..."`, `r"..."`), `#` comments.
+  - **Zig** (`.zig`, `.zon`) — keywords, primitive types, `@builtins` (`@import`, `@as`, ...), `//` comments.
+  - **Rust** (`.rs`) — keywords, types, lifetimes (`'a`), macros (`println!`), attributes (`#[...]`), `//` & `/* ... */` comments.
+  - **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.h`, `.c`) — keywords, standard types, preprocessor directives (`#include <...>`), `//` & `/* ... */` comments.
+  - **Lua** (`.lua`) — keywords, builtins (`fox`, `opt`, `table`, `string`, ...), `--` comments, strings.
+  - **Config files** (`.toml`, `.ini`, `.cfg`, `.conf`, `.yaml`, `.yml`, `.json`, `.env`, `Cargo.lock`, `PKGBUILD`, `.gitignore`) — `[section]` headers, keys, strings, booleans, numbers, `#`/`;` comments.
+- Active language indicator in the status bar (e.g. `Rust │ kanagawa-wave │ 12:5`).
+- Configurable via `fox.opt.syntax = true` in `~/.config/foxvim/settings.lua` (also surfaced in `:h` hover hints).
+
+#### Kanagawa Theme Family & Syntax Palettes
+- Expanded **Kanagawa** into all 3 official variants:
+  - `kanagawa-wave` (alias `kanagawa`, `wave`)
+  - `kanagawa-dragon` (alias `dragon`)
+  - `kanagawa-lotus` (alias `lotus`)
+- Added dedicated TrueColor syntax palettes (`syn_keyword`, `syn_type`, `syn_string`, `syn_number`, `syn_comment`, `syn_function`, `syn_macro`) across all **19** built-in themes.
+
 ## [0.1.6] - 2026-12-27
 
 Minor configuration & ergonomics update adding interactive hover-to-config hints and the short `fvim` launcher alias.

@@ -1,6 +1,7 @@
 pub mod buffer;
 pub mod config;
 pub mod editor;
+pub mod syntax;
 pub mod theme;
 pub mod ui;
 

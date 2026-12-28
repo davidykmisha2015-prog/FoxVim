@@ -13,6 +13,7 @@ pub struct Config {
     pub tab_stop: usize,
     pub welcome: bool,
     pub hover_hints: bool,
+    pub syntax: bool,
 }
 
 impl Default for Config {
@@ -23,6 +24,7 @@ impl Default for Config {
             tab_stop: 4,
             welcome: true,
             hover_hints: false,
+            syntax: true,
         }
     }
 }
@@ -116,6 +118,11 @@ impl Config {
                         cfg.hover_hints = b;
                     }
                 }
+                "syntax" => {
+                    if let Ok(b) = val.parse::<bool>() {
+                        cfg.syntax = b;
+                    }
+                }
                 _ => {}
             }
         }
@@ -144,8 +151,14 @@ impl Config {
              fox.opt.number = {}           -- show line numbers\n\
              fox.opt.tab_stop = {}         -- spaces per Tab (1..16)\n\
              fox.opt.welcome = {}          -- show welcome screen when opened without a file\n\
-             fox.opt.hover_hints = {}      -- start with :h hover config hints enabled\n",
-            self.theme.name, self.number, self.tab_stop, self.welcome, self.hover_hints
+             fox.opt.hover_hints = {}      -- start with :h hover config hints enabled\n\
+             fox.opt.syntax = {}           -- enable syntax highlighting (Rust, Python, Zig, C++, Lua, Config)\n",
+            self.theme.name,
+            self.number,
+            self.tab_stop,
+            self.welcome,
+            self.hover_hints,
+            self.syntax
         )
     }
 }
@@ -165,6 +178,7 @@ mod tests {
             tab_stop: 2,
             welcome: false,
             hover_hints: true,
+            syntax: false,
         };
         cfg.save_to_path(&path).unwrap();
 
@@ -174,6 +188,7 @@ mod tests {
         assert_eq!(loaded.tab_stop, 2);
         assert!(!loaded.welcome);
         assert!(loaded.hover_hints);
+        assert!(!loaded.syntax);
 
         let _ = fs::remove_file(&path);
     }
