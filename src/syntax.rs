@@ -7,6 +7,7 @@ pub enum Language {
     Zig,
     Cpp,
     Lua,
+    Nix,
     Config,
 }
 
@@ -18,6 +19,7 @@ impl Language {
             Language::Zig => "Zig",
             Language::Cpp => "C++",
             Language::Lua => "Lua",
+            Language::Nix => "Nix",
             Language::Config => "Config",
         }
     }
@@ -31,7 +33,13 @@ impl Language {
         // Special extensionless / dotfile config files
         if matches!(
             file_name,
-            "Cargo.lock" | "PKGBUILD" | ".SRCINFO" | ".gitignore" | ".env" | ".editorconfig"
+            "Cargo.lock"
+                | "flake.lock"
+                | "PKGBUILD"
+                | ".SRCINFO"
+                | ".gitignore"
+                | ".env"
+                | ".editorconfig"
         ) || file_name.starts_with(".env.")
         {
             return Some(Language::Config);
@@ -50,6 +58,7 @@ impl Language {
                 Some(Language::Cpp)
             }
             "lua" => Some(Language::Lua),
+            "nix" => Some(Language::Nix),
             "toml" | "ini" | "cfg" | "conf" | "yaml" | "yml" | "json" | "env" | "properties" => {
                 Some(Language::Config)
             }
@@ -78,6 +87,9 @@ pub fn highlight_line(lang: Language, line: &str) -> Vec<TokenKind> {
     }
     if lang == Language::Config {
         return highlight_config_line(&chars);
+    }
+    if lang == Language::Nix {
+        return highlight_nix_line(&chars);
     }
     highlight_code_line(lang, &chars)
 }
@@ -335,6 +347,356 @@ fn highlight_code_line(lang: Language, chars: &[char]) -> Vec<TokenKind> {
     }
 
     out
+}
+
+fn is_nix_ident_continue(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '\'')
+}
+
+fn is_nix_path_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '+' | '/' | '~')
+}
+
+/// Scans `${...}` interpolation starting at `$`, returning end index (exclusive).
+fn scan_nix_interpolation(chars: &[char], start: usize) -> usize {
+    let n = chars.len();
+    let mut i = start + 2; // skip `${`
+    let mut depth = 1usize;
+    while i < n && depth > 0 {
+        match chars[i] {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            '"' => {
+                i = scan_quoted(chars, i, '"');
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Scans a Nix double-quoted string `"..."`, highlighting `${...}` interpolations as `Macro`.
+fn scan_nix_double_string(chars: &[char], start: usize, out: &mut [TokenKind]) -> usize {
+    let n = chars.len();
+    out[start] = TokenKind::String;
+    let mut i = start + 1;
+    while i < n {
+        if chars[i] == '\\' && i + 1 < n {
+            fill(out, i, i + 2, TokenKind::String);
+            i += 2;
+            continue;
+        }
+        if chars[i] == '$' && i + 1 < n && chars[i + 1] == '{' {
+            let end = scan_nix_interpolation(chars, i);
+            fill(out, i, end, TokenKind::Macro);
+            i = end;
+            continue;
+        }
+        out[i] = TokenKind::String;
+        if chars[i] == '"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+/// Scans a Nix indented string `''...''`, highlighting `${...}` interpolations as `Macro`.
+fn scan_nix_indented_string(chars: &[char], start: usize, out: &mut [TokenKind]) -> usize {
+    let n = chars.len();
+    fill(out, start, start + 2, TokenKind::String);
+    let mut i = start + 2;
+    while i < n {
+        if chars[i] == '\'' && i + 1 < n && chars[i + 1] == '\'' {
+            if i + 2 < n && matches!(chars[i + 2], '\'' | '$') {
+                fill(out, i, i + 3, TokenKind::String);
+                i += 3;
+                continue;
+            }
+            if i + 2 < n && chars[i + 2] == '\\' {
+                let end = (i + 4).min(n);
+                fill(out, i, end, TokenKind::String);
+                i = end;
+                continue;
+            }
+            fill(out, i, i + 2, TokenKind::String);
+            return i + 2;
+        }
+        if chars[i] == '$' && i + 1 < n && chars[i + 1] == '{' {
+            let end = scan_nix_interpolation(chars, i);
+            fill(out, i, end, TokenKind::Macro);
+            i = end;
+            continue;
+        }
+        out[i] = TokenKind::String;
+        i += 1;
+    }
+    n
+}
+
+/// Returns true if an identifier ending at `end` is part of an attribute binding LHS (`a.b.c = ...`).
+fn nix_attrpath_before_assign(chars: &[char], end: usize) -> bool {
+    let n = chars.len();
+    let mut j = end;
+    while j < n {
+        match chars[j] {
+            c if c.is_whitespace() => j += 1,
+            '=' => return chars.get(j + 1) != Some(&'='),
+            '.' => {
+                j += 1;
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && is_ident_start(chars[j]) {
+                    while j < n && is_nix_ident_continue(chars[j]) {
+                        j += 1;
+                    }
+                } else if j < n && chars[j] == '"' {
+                    j = scan_quoted(chars, j, '"');
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn highlight_nix_line(chars: &[char]) -> Vec<TokenKind> {
+    let n = chars.len();
+    let mut out = vec![TokenKind::Normal; n];
+
+    let mut i = 0;
+    while i < n {
+        let ch = chars[i];
+
+        // `#` line comment
+        if ch == '#' {
+            fill(&mut out, i, n, TokenKind::Comment);
+            break;
+        }
+
+        // `/* ... */` block comment
+        if ch == '/' && i + 1 < n && chars[i + 1] == '*' {
+            let mut end = i + 2;
+            while end + 1 < n && !(chars[end] == '*' && chars[end + 1] == '/') {
+                end += 1;
+            }
+            let stop = if end + 1 < n { end + 2 } else { n };
+            fill(&mut out, i, stop, TokenKind::Comment);
+            i = stop;
+            continue;
+        }
+
+        // Double-quoted string `"..."` (with `${...}` interpolation)
+        if ch == '"' {
+            i = scan_nix_double_string(chars, i, &mut out);
+            continue;
+        }
+
+        // Indented string `''...''` (with `${...}` interpolation)
+        if ch == '\'' && i + 1 < n && chars[i + 1] == '\'' {
+            i = scan_nix_indented_string(chars, i, &mut out);
+            continue;
+        }
+
+        // Interpolation outside quotes (e.g., `legacyPackages.${system}`)
+        if ch == '$' && i + 1 < n && chars[i + 1] == '{' {
+            let end = scan_nix_interpolation(chars, i);
+            fill(&mut out, i, end, TokenKind::Macro);
+            i = end;
+            continue;
+        }
+
+        // Ellipsis `...` in attribute set patterns `{ pkgs, ... }:`
+        if ch == '.' && i + 2 < n && chars[i + 1] == '.' && chars[i + 2] == '.' {
+            fill(&mut out, i, i + 3, TokenKind::Macro);
+            i += 3;
+            continue;
+        }
+
+        // Search path `<nixpkgs>` or `<nixpkgs/lib>`
+        if ch == '<'
+            && i + 1 < n
+            && (chars[i + 1].is_ascii_alphanumeric() || matches!(chars[i + 1], '_' | '-'))
+        {
+            let mut end = i + 1;
+            while end < n
+                && (chars[end].is_ascii_alphanumeric()
+                    || matches!(chars[end], '_' | '-' | '.' | '/' | '+'))
+            {
+                end += 1;
+            }
+            if end < n && chars[end] == '>' {
+                fill(&mut out, i, end + 1, TokenKind::Macro);
+                i = end + 1;
+                continue;
+            }
+        }
+
+        // Path literals: `./...`, `../...`, `~/...`, or `/abs/path`
+        let is_rel_path = (ch == '.' && i + 1 < n && chars[i + 1] == '/')
+            || (ch == '.' && i + 2 < n && chars[i + 1] == '.' && chars[i + 2] == '/')
+            || (ch == '~' && i + 1 < n && chars[i + 1] == '/');
+        let prev_allows_abs_path = i == 0
+            || chars[i - 1].is_whitespace()
+            || matches!(chars[i - 1], '=' | '(' | '[' | '{' | ',' | ';' | ':');
+        let is_abs_path = ch == '/'
+            && prev_allows_abs_path
+            && i + 1 < n
+            && is_nix_path_char(chars[i + 1])
+            && !matches!(chars[i + 1], '/' | '*');
+
+        if is_rel_path || is_abs_path {
+            let mut end = i + 1;
+            while end < n && is_nix_path_char(chars[end]) {
+                end += 1;
+            }
+            fill(&mut out, i, end, TokenKind::Macro);
+            i = end;
+            continue;
+        }
+
+        // Numbers
+        if ch.is_ascii_digit() {
+            let end = scan_number(chars, i);
+            fill(&mut out, i, end, TokenKind::Number);
+            i = end;
+            continue;
+        }
+
+        // Identifiers, keywords, builtins/types, attribute keys, functions
+        if is_ident_start(ch) {
+            let mut end = i + 1;
+            while end < n && is_nix_ident_continue(chars[end]) {
+                end += 1;
+            }
+            let word: String = chars[i..end].iter().collect();
+
+            let next_non_ws = chars[end..]
+                .iter()
+                .position(|c| !c.is_whitespace())
+                .map(|p| end + p);
+            let is_lambda_param = next_non_ws
+                .is_some_and(|p| chars[p] == ':' && chars.get(p + 1) != Some(&':'));
+            let is_attr_key = nix_attrpath_before_assign(chars, end);
+
+            let kind = classify_nix_word(&word, is_attr_key || is_lambda_param);
+            fill(&mut out, i, end, kind);
+            i = end;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    out
+}
+
+fn classify_nix_word(word: &str, is_attr_or_param: bool) -> TokenKind {
+    let is_kw = matches!(
+        word,
+        "let"
+            | "in"
+            | "with"
+            | "inherit"
+            | "rec"
+            | "if"
+            | "then"
+            | "else"
+            | "assert"
+            | "or"
+            | "true"
+            | "false"
+            | "null"
+    );
+    if is_kw {
+        return TokenKind::Keyword;
+    }
+
+    let is_type = matches!(
+        word,
+        "builtins"
+            | "pkgs"
+            | "lib"
+            | "self"
+            | "inputs"
+            | "outputs"
+            | "config"
+            | "options"
+            | "stdenv"
+            | "rustPlatform"
+            | "nixpkgs"
+            | "modulesPath"
+            | "types"
+            | "system"
+            | "final"
+            | "prev"
+            | "super"
+    );
+    if is_type {
+        return TokenKind::Type;
+    }
+
+    let is_fn = matches!(
+        word,
+        "import"
+            | "derivation"
+            | "throw"
+            | "abort"
+            | "trace"
+            | "toString"
+            | "readFile"
+            | "pathExists"
+            | "fromTOML"
+            | "fromJSON"
+            | "toJSON"
+            | "map"
+            | "filter"
+            | "foldl'"
+            | "genAttrs"
+            | "attrNames"
+            | "attrValues"
+            | "getAttr"
+            | "hasAttr"
+            | "listToAttrs"
+            | "mkDerivation"
+            | "buildRustPackage"
+            | "mkShell"
+            | "mkIf"
+            | "mkMerge"
+            | "mkDefault"
+            | "mkForce"
+            | "mkOverride"
+            | "mkEnableOption"
+            | "mkOption"
+            | "callPackage"
+            | "override"
+            | "overrideAttrs"
+            | "fetchTarball"
+            | "fetchurl"
+            | "fetchGit"
+            | "fetchFromGitHub"
+            | "cleanSource"
+            | "optional"
+            | "optionals"
+            | "optionalString"
+            | "concatStringsSep"
+            | "concatMapStrings"
+            | "nixosSystem"
+            | "getExe"
+            | "licenses"
+            | "maintainers"
+            | "platforms"
+    );
+    if is_fn || is_attr_or_param {
+        return TokenKind::Function;
+    }
+
+    TokenKind::Normal
 }
 
 fn highlight_config_line(chars: &[char]) -> Vec<TokenKind> {
@@ -639,7 +1001,7 @@ fn classify_word(lang: Language, word: &str, followed_by_paren: bool) -> TokenKi
                 | "false"
                 | "goto"
         ),
-        Language::Config => false,
+        Language::Nix | Language::Config => false,
     };
     if is_kw {
         return TokenKind::Keyword;
@@ -750,7 +1112,7 @@ fn classify_word(lang: Language, word: &str, followed_by_paren: bool) -> TokenKi
             word,
             "fox" | "opt" | "table" | "string" | "math" | "io" | "os" | "coroutine" | "package"
         ),
-        Language::Config => false,
+        Language::Nix | Language::Config => false,
     };
     if is_type {
         return TokenKind::Type;
@@ -768,15 +1130,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_all_six_languages() {
+    fn detects_all_seven_languages() {
         assert_eq!(Language::from_path(Path::new("main.rs")), Some(Language::Rust));
         assert_eq!(Language::from_path(Path::new("app.py")), Some(Language::Python));
         assert_eq!(Language::from_path(Path::new("build.zig")), Some(Language::Zig));
         assert_eq!(Language::from_path(Path::new("engine.cpp")), Some(Language::Cpp));
         assert_eq!(Language::from_path(Path::new("settings.lua")), Some(Language::Lua));
+        assert_eq!(Language::from_path(Path::new("flake.nix")), Some(Language::Nix));
+        assert_eq!(
+            Language::from_path(Path::new("/etc/nixos/configuration.nix")),
+            Some(Language::Nix)
+        );
+        assert_eq!(Language::from_path(Path::new("flake.lock")), Some(Language::Config));
         assert_eq!(Language::from_path(Path::new("Cargo.toml")), Some(Language::Config));
         assert_eq!(Language::from_path(Path::new("PKGBUILD")), Some(Language::Config));
         assert_eq!(Language::from_path(Path::new("notes.txt")), None);
+    }
+
+    #[test]
+    fn highlights_nix_syntax() {
+        let line1 = highlight_line(
+            Language::Nix,
+            "let pkgs = import <nixpkgs> {}; in pkgs.rustPlatform.buildRustPackage # nix",
+        );
+        assert_eq!(line1[0], TokenKind::Keyword); // let
+        assert_eq!(line1[4], TokenKind::Type); // pkgs
+        assert_eq!(line1[11], TokenKind::Function); // import
+        assert_eq!(line1[18], TokenKind::Macro); // <nixpkgs>
+        assert_eq!(line1[32], TokenKind::Keyword); // in
+        assert_eq!(line1[35], TokenKind::Type); // pkgs
+        assert_eq!(line1[40], TokenKind::Type); // rustPlatform
+        assert_eq!(line1[53], TokenKind::Function); // buildRustPackage
+        assert_eq!(line1[70], TokenKind::Comment); // # nix
+
+        let line2 = highlight_line(
+            Language::Nix,
+            "cargoLock.lockFile = ./Cargo.lock; # lock",
+        );
+        assert_eq!(line2[0], TokenKind::Function); // cargoLock
+        assert_eq!(line2[10], TokenKind::Function); // lockFile
+        assert_eq!(line2[21], TokenKind::Macro); // ./Cargo.lock
+        assert_eq!(line2[35], TokenKind::Comment); // # lock
+
+        let line3 = highlight_line(
+            Language::Nix,
+            "name = \"foxvim-${version}\";",
+        );
+        assert_eq!(line3[0], TokenKind::Function); // name
+        assert_eq!(line3[7], TokenKind::String); // "foxvim-
+        assert_eq!(line3[15], TokenKind::Macro); // ${version}
+        assert_eq!(line3[25], TokenKind::String); // "
+
+        let line4 = highlight_line(
+            Language::Nix,
+            "{ config, lib, pkgs, ... }: ''hello ${pkgs.hello}''",
+        );
+        assert_eq!(line4[2], TokenKind::Type); // config
+        assert_eq!(line4[21], TokenKind::Macro); // ...
+        assert_eq!(line4[28], TokenKind::String); // ''hello
+        assert_eq!(line4[36], TokenKind::Macro); // ${pkgs.hello}
+        assert_eq!(line4[49], TokenKind::String); // ''
+
+        let line5 = highlight_line(
+            Language::Nix,
+            "programs.foxvim.enable = true; /* comment */",
+        );
+        assert_eq!(line5[0], TokenKind::Function); // programs
+        assert_eq!(line5[9], TokenKind::Function); // foxvim
+        assert_eq!(line5[16], TokenKind::Function); // enable
+        assert_eq!(line5[25], TokenKind::Keyword); // true
+        assert_eq!(line5[31], TokenKind::Comment); // /* comment */
     }
 
     #[test]

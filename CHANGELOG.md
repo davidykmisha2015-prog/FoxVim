@@ -5,6 +5,27 @@ All notable changes to **FoxVim** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] - 2027-01-01
+
+Minor update adding full **NixOS / Nix Flakes** support (`flake.nix`) and built-in **Nix** syntax highlighting.
+
+### Added
+
+#### NixOS & Nix Flake Support (`flake.nix`)
+- Reproducible Nix flake using `rustPlatform.buildRustPackage` + `Cargo.lock` (installs both `foxvim` and `fvim`).
+- Outputs for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`:
+  - `packages.default` / `packages.foxvim`
+  - `apps.default` / `apps.foxvim` / `apps.fvim` (`nix run github:davidykmisha2015-prog/FoxVim`)
+  - `overlays.default` / `overlays.foxvim`
+  - `nixosModules.default` (`programs.foxvim.enable`, `programs.foxvim.defaultEditor`, `programs.foxvim.package`)
+  - `homeManagerModules.default` (optional declarative `settings.lua` generation via `manageConfig` + `settings.*`)
+  - `devShells.default` with `cargo`, `rustc`, `rustfmt`, `clippy`, and `rust-analyzer`
+
+#### Nix Syntax Highlighting (`src/syntax.rs`)
+- Added **Nix** (`Language::Nix`) as the 7th built-in language for `.nix` files (`flake.nix`, `configuration.nix`, `default.nix`, `home.nix`, etc.).
+- Highlights Nix keywords (`let`, `in`, `with`, `inherit`, `rec`, `if`, `then`, `else`, `assert`, `or`, `true`, `false`, `null`), core bindings (`pkgs`, `lib`, `self`, `inputs`, `config`, `builtins`, `stdenv`, `rustPlatform`, `nixpkgs`), attribute keys & lambda params, builtin/nixpkgs functions, double-quoted `"..."` and indented `''...''` strings with `${...}` interpolation, search paths (`<nixpkgs>`), path literals (`./Cargo.lock`, `/etc/nixos/...`), ellipsis (`...`), numbers, and `#` / `/* ... */` comments.
+- Added `flake.lock` to Config file auto-detection.
+
 ## [0.1.7] - 2026-12-28
 
 Minor update adding built-in syntax highlighting for 6 languages and the full **Kanagawa** theme family.

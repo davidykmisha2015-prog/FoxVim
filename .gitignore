@@ -1,4 +1,6 @@
 /target
+/result
+/result-*
 /pkg
 /*.pkg.tar.zst
 /*.tar.gz

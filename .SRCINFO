@@ -1,6 +1,6 @@
 pkgbase = foxvim
 	pkgdesc = A minimal, fast modal text editor inspired by Vim, written in Rust
-	pkgver = 0.1.0
+	pkgver = 0.1.9
 	pkgrel = 1
 	url = https://github.com/davidykmisha2015-prog/FoxVim
 	arch = x86_64
@@ -9,7 +9,7 @@ pkgbase = foxvim
 	makedepends = cargo
 	depends = gcc-libs
 	options = !lto
-	source = foxvim-0.1.0.tar.gz::https://github.com/davidykmisha2015-prog/FoxVim/archive/refs/tags/v0.1.0.tar.gz
+	source = foxvim-0.1.9.tar.gz::https://github.com/davidykmisha2015-prog/FoxVim/archive/refs/tags/v0.1.9.tar.gz
 	sha256sums = SKIP
 
 pkgname = foxvim

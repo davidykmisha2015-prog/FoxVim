@@ -152,7 +152,7 @@ impl Config {
              fox.opt.tab_stop = {}         -- spaces per Tab (1..16)\n\
              fox.opt.welcome = {}          -- show welcome screen when opened without a file\n\
              fox.opt.hover_hints = {}      -- start with :h hover config hints enabled\n\
-             fox.opt.syntax = {}           -- enable syntax highlighting (Rust, Python, Zig, C++, Lua, Config)\n",
+             fox.opt.syntax = {}           -- enable syntax highlighting (Rust, Python, Zig, C++, Lua, Nix, Config)\n",
             self.theme.name,
             self.number,
             self.tab_stop,
